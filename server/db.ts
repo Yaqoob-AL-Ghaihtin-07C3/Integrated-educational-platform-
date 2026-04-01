@@ -1,6 +1,15 @@
-import { eq } from "drizzle-orm";
+import { and, eq, gt, isNull, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
-import { InsertUser, users } from "../drizzle/schema";
+import {
+  InsertUser,
+  users,
+  subjects,
+  teachers,
+  grades,
+  lessons,
+  purchaseCodes,
+  subscriptions,
+} from "../drizzle/schema";
 import { ENV } from './_core/env';
 
 let _db: ReturnType<typeof drizzle> | null = null;
@@ -89,4 +98,246 @@ export async function getUserByOpenId(openId: string) {
   return result.length > 0 ? result[0] : undefined;
 }
 
-// TODO: add feature queries here as your schema grows.
+/**
+ * الحصول على جميع المواد الدراسية
+ */
+export async function getAllSubjects() {
+  const db = await getDb();
+  if (!db) return [];
+  return db.select().from(subjects);
+}
+
+/**
+ * الحصول على المدرسين لمادة معينة
+ */
+export async function getTeachersBySubject(subjectId: number) {
+  const db = await getDb();
+  if (!db) return [];
+  return db
+    .selectDistinct()
+    .from(teachers)
+    .innerJoin(lessons, eq(lessons.teacherId, teachers.id))
+    .where(eq(lessons.subjectId, subjectId));
+}
+
+/**
+ * الحصول على الصفوف الدراسية لمدرس ومادة معينة
+ */
+export async function getGradesByTeacherAndSubject(
+  teacherId: number,
+  subjectId: number
+) {
+  const db = await getDb();
+  if (!db) return [];
+  return db
+    .selectDistinct()
+    .from(grades)
+    .innerJoin(lessons, eq(lessons.gradeId, grades.id))
+    .where(
+      and(
+        eq(lessons.teacherId, teacherId),
+        eq(lessons.subjectId, subjectId)
+      )
+    );
+}
+
+/**
+ * الحصول على الدروس لمدرس وصف معين
+ */
+export async function getLessonsByTeacherAndGrade(
+  teacherId: number,
+  gradeId: number
+) {
+  const db = await getDb();
+  if (!db) return [];
+  return db
+    .select()
+    .from(lessons)
+    .where(
+      and(
+        eq(lessons.teacherId, teacherId),
+        eq(lessons.gradeId, gradeId),
+        eq(lessons.isActive, 1)
+      )
+    );
+}
+
+/**
+ * الحصول على درس معين مع معلومات المدرس والمادة
+ */
+export async function getLessonDetails(lessonId: number) {
+  const db = await getDb();
+  if (!db) return null;
+  const result = await db
+    .select()
+    .from(lessons)
+    .leftJoin(teachers, eq(lessons.teacherId, teachers.id))
+    .leftJoin(subjects, eq(lessons.subjectId, subjects.id))
+    .leftJoin(grades, eq(lessons.gradeId, grades.id))
+    .where(eq(lessons.id, lessonId));
+  return result.length > 0 ? result[0] : null;
+}
+
+/**
+ * التحقق من صحة كود الشراء
+ */
+export async function validatePurchaseCode(code: string) {
+  const db = await getDb();
+  if (!db) return null;
+  const result = await db
+    .select()
+    .from(purchaseCodes)
+    .where(
+      and(
+        eq(purchaseCodes.code, code),
+        eq(purchaseCodes.isUsed, 0),
+        or(
+          isNull(purchaseCodes.expiresAt),
+          gt(purchaseCodes.expiresAt, new Date())
+        )
+      )
+    )
+    .limit(1);
+  return result.length > 0 ? result[0] : null;
+}
+
+/**
+ * استخدام كود الشراء
+ */
+export async function usePurchaseCode(
+  codeId: number,
+  userId: number,
+  lessonId: number,
+  price: number
+) {
+  const db = await getDb();
+  if (!db) return null;
+
+  try {
+    // تحديث الكود كمستخدم
+    await db
+      .update(purchaseCodes)
+      .set({
+        isUsed: 1,
+        usedBy: userId,
+        usedAt: new Date(),
+      })
+      .where(eq(purchaseCodes.id, codeId));
+
+    // إنشاء اشتراك جديد
+    const result = await db.insert(subscriptions).values({
+      studentId: userId,
+      lessonId: lessonId,
+      codeId: codeId,
+      price: price,
+    });
+
+    return result;
+  } catch (error) {
+    console.error("[Database] Failed to use purchase code:", error);
+    throw error;
+  }
+}
+
+/**
+ * التحقق من اشتراك الطالب في درس معين
+ */
+export async function checkStudentSubscription(
+  studentId: number,
+  lessonId: number
+) {
+  const db = await getDb();
+  if (!db) return null;
+  const result = await db
+    .select()
+    .from(subscriptions)
+    .where(
+      and(
+        eq(subscriptions.studentId, studentId),
+        eq(subscriptions.lessonId, lessonId)
+      )
+    )
+    .limit(1);
+  return result.length > 0 ? result[0] : null;
+}
+
+/**
+ * الحصول على دروس الطالب المشتراة
+ */
+export async function getStudentLessons(studentId: number) {
+  const db = await getDb();
+  if (!db) return [];
+  return db
+    .select()
+    .from(subscriptions)
+    .leftJoin(lessons, eq(subscriptions.lessonId, lessons.id))
+    .leftJoin(teachers, eq(lessons.teacherId, teachers.id))
+    .leftJoin(subjects, eq(lessons.subjectId, subjects.id))
+    .where(eq(subscriptions.studentId, studentId));
+}
+
+/**
+ * الحصول على دروس المدرس
+ */
+export async function getTeacherLessons(teacherId: number) {
+  const db = await getDb();
+  if (!db) return [];
+  return db
+    .select()
+    .from(lessons)
+    .leftJoin(subjects, eq(lessons.subjectId, subjects.id))
+    .leftJoin(grades, eq(lessons.gradeId, grades.id))
+    .where(eq(lessons.teacherId, teacherId));
+}
+
+/**
+ * الحصول على إحصائيات مبيعات المدرس
+ */
+export async function getTeacherSalesStats(teacherId: number) {
+  const db = await getDb();
+  if (!db) return null;
+  const result = await db
+    .select({
+      totalSales: sql`COUNT(DISTINCT ${subscriptions.id})`,
+      totalRevenue: sql`SUM(${subscriptions.price})`,
+      totalLessons: sql`COUNT(DISTINCT ${lessons.id})`,
+    })
+    .from(lessons)
+    .leftJoin(subscriptions, eq(lessons.id, subscriptions.lessonId))
+    .where(eq(lessons.teacherId, teacherId));
+  return result.length > 0 ? result[0] : null;
+}
+
+/**
+ * إنشاء مدرس جديد
+ */
+export async function createTeacher(
+  userId: number,
+  name: string,
+  bio?: string,
+  avatar?: string
+) {
+  const db = await getDb();
+  if (!db) return null;
+  const result = await db.insert(teachers).values({
+    userId,
+    name,
+    bio,
+    avatar,
+  });
+  return result;
+}
+
+/**
+ * الحصول على معلومات المدرس
+ */
+export async function getTeacherInfo(userId: number) {
+  const db = await getDb();
+  if (!db) return null;
+  const result = await db
+    .select()
+    .from(teachers)
+    .where(eq(teachers.userId, userId))
+    .limit(1);
+  return result.length > 0 ? result[0] : null;
+}

@@ -5,31 +5,35 @@ import { Route, Switch } from "wouter";
 import ErrorBoundary from "./components/ErrorBoundary";
 import { ThemeProvider } from "./contexts/ThemeContext";
 import Home from "./pages/Home";
+import SubjectPage from "./pages/SubjectPage";
+import TeacherPage from "./pages/TeacherPage";
+import GradePage from "./pages/GradePage";
+import LessonPage from "./pages/LessonPage";
+import MyLessons from "./pages/MyLessons";
+import ViewLesson from "./pages/ViewLesson";
+import TeacherDashboard from "./pages/TeacherDashboard";
 
 function Router() {
-  // make sure to consider if you need authentication for certain routes
   return (
     <Switch>
-      <Route path={"/"} component={Home} />
-      <Route path={"/404"} component={NotFound} />
-      {/* Final fallback route */}
+      <Route path="/" component={Home} />
+      <Route path="/subject/:id" component={SubjectPage} />
+      <Route path="/teacher/:teacherId/subject/:subjectId" component={TeacherPage} />
+      <Route path="/teacher/:teacherId/grade/:gradeId" component={GradePage} />
+      <Route path="/lesson/:id" component={LessonPage} />
+      <Route path="/my-lessons" component={MyLessons} />
+      <Route path="/my-lessons/:id" component={ViewLesson} />
+      <Route path="/teacher-dashboard" component={TeacherDashboard} />
+      <Route path="/404" component={NotFound} />
       <Route component={NotFound} />
     </Switch>
   );
 }
 
-// NOTE: About Theme
-// - First choose a default theme according to your design style (dark or light bg), than change color palette in index.css
-//   to keep consistent foreground/background color across components
-// - If you want to make theme switchable, pass `switchable` ThemeProvider and use `useTheme` hook
-
 function App() {
   return (
     <ErrorBoundary>
-      <ThemeProvider
-        defaultTheme="light"
-        // switchable
-      >
+      <ThemeProvider defaultTheme="light">
         <TooltipProvider>
           <Toaster />
           <Router />
