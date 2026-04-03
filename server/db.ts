@@ -341,3 +341,177 @@ export async function getTeacherInfo(userId: number) {
     .limit(1);
   return result.length > 0 ? result[0] : null;
 }
+
+/**
+ * إنشاء درس جديد
+ */
+export async function createLesson(
+  teacherId: number,
+  subjectId: number,
+  gradeId: number,
+  title: string,
+  description?: string,
+  price?: number,
+  videoUrl?: string,
+  fileUrl?: string
+) {
+  const db = await getDb();
+  if (!db) return null;
+  const result = await db.insert(lessons).values({
+    teacherId,
+    subjectId,
+    gradeId,
+    title,
+    description,
+    price: price || 0,
+    videoUrl,
+    fileUrl,
+  });
+  return result;
+}
+
+/**
+ * تحديث درس
+ */
+export async function updateLesson(
+  lessonId: number,
+  data: {
+    title?: string;
+    description?: string;
+    price?: number;
+    videoUrl?: string;
+    fileUrl?: string;
+    isActive?: number;
+  }
+) {
+  const db = await getDb();
+  if (!db) return null;
+  const result = await db
+    .update(lessons)
+    .set(data)
+    .where(eq(lessons.id, lessonId));
+  return result;
+}
+
+/**
+ * حذف درس
+ */
+export async function deleteLesson(lessonId: number) {
+  const db = await getDb();
+  if (!db) return null;
+  const result = await db
+    .update(lessons)
+    .set({ isActive: 0 })
+    .where(eq(lessons.id, lessonId));
+  return result;
+}
+
+/**
+ * التحقق من أن الدرس يخص مدرساً معيناً
+ */
+export async function isLessonOwnedByTeacher(
+  lessonId: number,
+  teacherId: number
+) {
+  const db = await getDb();
+  if (!db) return false;
+  const result = await db
+    .select()
+    .from(lessons)
+    .where(and(eq(lessons.id, lessonId), eq(lessons.teacherId, teacherId)))
+    .limit(1);
+  return result.length > 0;
+}
+
+/**
+ * إنشاء أكواد شراء
+ */
+export async function createPurchaseCode(
+  lessonId: number,
+  code: string,
+  price: number,
+  expiresAt?: Date
+) {
+  const db = await getDb();
+  if (!db) return null;
+  const result = await db.insert(purchaseCodes).values({
+    lessonId,
+    code,
+    price,
+    expiresAt,
+  });
+  return result;
+}
+
+/**
+ * الحصول على أكواد الدرس
+ */
+export async function getLessonCodes(lessonId: number) {
+  const db = await getDb();
+  if (!db) return [];
+  return db
+    .select()
+    .from(purchaseCodes)
+    .where(eq(purchaseCodes.lessonId, lessonId));
+}
+
+/**
+ * الحصول على أكواد المدرس
+ */
+export async function getTeacherCodes(teacherId: number) {
+  const db = await getDb();
+  if (!db) return [];
+  return db
+    .select()
+    .from(purchaseCodes)
+    .leftJoin(lessons, eq(purchaseCodes.lessonId, lessons.id))
+    .where(eq(lessons.teacherId, teacherId));
+}
+
+/**
+ * التحقق من وصول الطالب للدرس
+ */
+export async function canStudentAccessLesson(
+  studentId: number,
+  lessonId: number
+) {
+  const db = await getDb();
+  if (!db) return false;
+
+  const result = await db
+    .select()
+    .from(subscriptions)
+    .where(
+      and(
+        eq(subscriptions.studentId, studentId),
+        eq(subscriptions.lessonId, lessonId)
+      )
+    )
+    .limit(1);
+
+  return result.length > 0;
+}
+
+/**
+ * الحصول على محتوى الدرس المحمي (فقط للمشتركين)
+ */
+export async function getProtectedLessonContent(
+  studentId: number,
+  lessonId: number
+) {
+  const db = await getDb();
+  if (!db) return null;
+
+  // التحقق من الوصول أولاً
+  const hasAccess = await canStudentAccessLesson(studentId, lessonId);
+  if (!hasAccess) return null;
+
+  // إرجاع محتوى الدرس فقط للمشتركين
+  const result = await db
+    .select()
+    .from(lessons)
+    .where(eq(lessons.id, lessonId))
+    .limit(1);
+
+  return result.length > 0 ? result[0] : null;
+}

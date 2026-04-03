@@ -3,6 +3,7 @@ import { getSessionCookieOptions } from "./_core/cookies";
 import { systemRouter } from "./_core/systemRouter";
 import { publicProcedure, protectedProcedure, router } from "./_core/trpc";
 import { z } from "zod";
+import { notifyTeacherOnLessonPurchase } from "./notifications";
 import {
   getAllSubjects,
   getTeachersBySubject,
@@ -17,6 +18,15 @@ import {
   getTeacherSalesStats,
   createTeacher,
   getTeacherInfo,
+  createLesson,
+  updateLesson,
+  deleteLesson,
+  createPurchaseCode,
+  getLessonCodes,
+  getTeacherCodes,
+  isLessonOwnedByTeacher,
+  canStudentAccessLesson,
+  getProtectedLessonContent,
 } from "./db";
 
 export const appRouter = router({
@@ -116,12 +126,171 @@ export const appRouter = router({
           throw new Error("أنت ما زال مشتركا في هذا الدرس");
         }
 
-        return usePurchaseCode(
+        const result = await usePurchaseCode(
           purchaseCode.id,
           ctx.user.id,
           input.lessonId,
           purchaseCode.price
         );
+        
+        // إرسال إشعار للمدرس
+        const lessonDetails = await getLessonDetails(input.lessonId);
+        if (lessonDetails && ctx.user.name) {
+          await notifyTeacherOnLessonPurchase(
+            lessonDetails.teachers?.name || "المدرس",
+            ctx.user.name,
+            lessonDetails.lessons.title,
+            purchaseCode.price
+          );
+        }
+        
+        return result;
+      }),
+  }),
+
+  // إدارة الدروس
+  lessonManagement: router({
+    create: protectedProcedure
+      .input(
+        z.object({
+          subjectId: z.number(),
+          gradeId: z.number(),
+          title: z.string(),
+          description: z.string().optional(),
+          price: z.number().optional(),
+          videoUrl: z.string().optional(),
+          fileUrl: z.string().optional(),
+        })
+      )
+      .mutation(async ({ ctx, input }) => {
+        const teacherInfo = await getTeacherInfo(ctx.user.id);
+        if (!teacherInfo) {
+          throw new Error("يجب أن تكون مدرساً لإضافة دروس");
+        }
+        return createLesson(
+          teacherInfo.id,
+          input.subjectId,
+          input.gradeId,
+          input.title,
+          input.description,
+          input.price,
+          input.videoUrl,
+          input.fileUrl
+        );
+      }),
+    update: protectedProcedure
+      .input(
+        z.object({
+          lessonId: z.number(),
+          title: z.string().optional(),
+          description: z.string().optional(),
+          price: z.number().optional(),
+          videoUrl: z.string().optional(),
+          fileUrl: z.string().optional(),
+        })
+      )
+      .mutation(async ({ ctx, input }) => {
+        const teacherInfo = await getTeacherInfo(ctx.user.id);
+        if (!teacherInfo) {
+          throw new Error("يجب أن تكون مدرساً لتحرير الدروس");
+        }
+        
+        // التحقق من ملكية الدرس
+        const isOwned = await isLessonOwnedByTeacher(input.lessonId, teacherInfo.id);
+        if (!isOwned) {
+          throw new Error("ليس لديك صلاحية لتحرير هذا الدرس");
+        }
+        
+        return updateLesson(input.lessonId, {
+          title: input.title,
+          description: input.description,
+          price: input.price,
+          videoUrl: input.videoUrl,
+          fileUrl: input.fileUrl,
+        });
+      }),
+    delete: protectedProcedure
+      .input(z.object({ lessonId: z.number() }))
+      .mutation(async ({ ctx, input }) => {
+        const teacherInfo = await getTeacherInfo(ctx.user.id);
+        if (!teacherInfo) {
+          throw new Error("يجب أن تكون مدرساً لحذف الدروس");
+        }
+        
+        // التحقق من ملكية الدرس
+        const isOwned = await isLessonOwnedByTeacher(input.lessonId, teacherInfo.id);
+        if (!isOwned) {
+          throw new Error("ليس لديك صلاحية لحذف هذا الدرس");
+        }
+        
+        return deleteLesson(input.lessonId);
+      }),
+  }),
+
+  // إدارة الأكواد
+  codeManagement: router({
+    create: protectedProcedure
+      .input(
+        z.object({
+          lessonId: z.number(),
+          code: z.string(),
+          price: z.number(),
+          expiresAt: z.date().optional(),
+        })
+      )
+      .mutation(async ({ ctx, input }) => {
+        const teacherInfo = await getTeacherInfo(ctx.user.id);
+        if (!teacherInfo) {
+          throw new Error("يجب أن تكون مدرساً لإنشاء أكواد");
+        }
+        
+        // التحقق من ملكية الدرس
+        const isOwned = await isLessonOwnedByTeacher(input.lessonId, teacherInfo.id);
+        if (!isOwned) {
+          throw new Error("ليس لديك صلاحية لإنشاء أكواد لهذا الدرس");
+        }
+        
+        return createPurchaseCode(
+          input.lessonId,
+          input.code,
+          input.price,
+          input.expiresAt
+        );
+      }),
+    getTeacherCodes: protectedProcedure.query(async ({ ctx }) => {
+      const teacherInfo = await getTeacherInfo(ctx.user.id);
+      if (!teacherInfo) return [];
+      return getTeacherCodes(teacherInfo.id);
+    }),
+    getLessonCodes: protectedProcedure
+      .input(z.object({ lessonId: z.number() }))
+      .query(async ({ ctx, input }) => {
+        const teacherInfo = await getTeacherInfo(ctx.user.id);
+        if (!teacherInfo) return [];
+        
+        const isOwned = await isLessonOwnedByTeacher(input.lessonId, teacherInfo.id);
+        if (!isOwned) return [];
+        
+        return getLessonCodes(input.lessonId);
+      }),
+  }),
+
+  // حارس المحتوى المحمي
+  protectedContent: router({
+    getLessonContent: protectedProcedure
+      .input(z.object({ lessonId: z.number() }))
+      .query(async ({ ctx, input }) => {
+        // التحقق من وصول الطالب للدرس
+        const hasAccess = await canStudentAccessLesson(
+          ctx.user.id,
+          input.lessonId
+        );
+        if (!hasAccess) {
+          throw new Error("ليس لديك وصول لهذا الدرس");
+        }
+
+        // إرجاع محتوى الدرس المحمي
+        return getProtectedLessonContent(ctx.user.id, input.lessonId);
       }),
   }),
 });

@@ -1,0 +1,43 @@
+// دالة للتحقق من وصول الطالب للدرس
+export async function canStudentAccessLesson(
+  studentId: number,
+  lessonId: number
+) {
+  const db = await getDb();
+  if (!db) return false;
+  
+  const result = await db
+    .select()
+    .from(subscriptions)
+    .where(
+      and(
+        eq(subscriptions.studentId, studentId),
+        eq(subscriptions.lessonId, lessonId)
+      )
+    )
+    .limit(1);
+  
+  return result.length > 0;
+}
+
+// دالة للحصول على محتوى الدرس المحمي
+export async function getProtectedLessonContent(
+  studentId: number,
+  lessonId: number
+) {
+  const db = await getDb();
+  if (!db) return null;
+  
+  // التحقق من الوصول أولاً
+  const hasAccess = await canStudentAccessLesson(studentId, lessonId);
+  if (!hasAccess) return null;
+  
+  // إرجاع محتوى الدرس فقط للمشتركين
+  const result = await db
+    .select()
+    .from(lessons)
+    .where(eq(lessons.id, lessonId))
+    .limit(1);
+  
+  return result.length > 0 ? result[0] : null;
+}
