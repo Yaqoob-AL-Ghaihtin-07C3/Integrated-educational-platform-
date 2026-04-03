@@ -4,6 +4,7 @@ import { systemRouter } from "./_core/systemRouter";
 import { publicProcedure, protectedProcedure, router } from "./_core/trpc";
 import { z } from "zod";
 import { notifyTeacherOnLessonPurchase } from "./notifications";
+import { uploadLessonVideo, uploadLessonFile, validateFileSize, validateFileType } from "./upload";
 import {
   getAllSubjects,
   getTeachersBySubject,
@@ -291,6 +292,111 @@ export const appRouter = router({
 
         // إرجاع محتوى الدرس المحمي
         return getProtectedLessonContent(ctx.user.id, input.lessonId);
+      }),
+  }),
+
+  // رفع الملفات والفيديوهات
+  upload: router({
+    uploadVideo: protectedProcedure
+      .input(
+        z.object({
+          lessonId: z.number(),
+          fileName: z.string(),
+          fileData: z.string(), // base64 encoded
+        })
+      )
+      .mutation(async ({ ctx, input }) => {
+        const teacherInfo = await getTeacherInfo(ctx.user.id);
+        if (!teacherInfo) {
+          throw new Error("يجب أن تكون مدرساً لرفع الفيديوهات");
+        }
+
+        // التحقق من ملكية الدرس
+        const isOwned = await isLessonOwnedByTeacher(input.lessonId, teacherInfo.id);
+        if (!isOwned) {
+          throw new Error("ليس لديك صلاحية لرفع فيديو لهذا الدرس");
+        }
+
+        try {
+          const fileBuffer = Buffer.from(input.fileData, "base64");
+          
+          // التحقق من حجم الملف (500 MB)
+          if (!validateFileSize(fileBuffer.length, 500)) {
+            throw new Error("حجم الملف كبير جداً (الحد الأقصى 500 MB)");
+          }
+
+          const videoUrl = await uploadLessonVideo(
+            input.lessonId,
+            fileBuffer,
+            input.fileName
+          );
+
+          // تحديث الدرس برابط الفيديو
+          await updateLesson(input.lessonId, { videoUrl });
+
+          return { success: true, videoUrl };
+        } catch (error: any) {
+          throw new Error(error.message || "فشل رفع الفيديو");
+        }
+      }),
+
+    uploadFile: protectedProcedure
+      .input(
+        z.object({
+          lessonId: z.number(),
+          fileName: z.string(),
+          fileData: z.string(), // base64 encoded
+          mimeType: z.string(),
+        })
+      )
+      .mutation(async ({ ctx, input }) => {
+        const teacherInfo = await getTeacherInfo(ctx.user.id);
+        if (!teacherInfo) {
+          throw new Error("يجب أن تكون مدرساً لرفع الملفات");
+        }
+
+        // التحقق من ملكية الدرس
+        const isOwned = await isLessonOwnedByTeacher(input.lessonId, teacherInfo.id);
+        if (!isOwned) {
+          throw new Error("ليس لديك صلاحية لرفع ملف لهذا الدرس");
+        }
+
+        try {
+          const fileBuffer = Buffer.from(input.fileData, "base64");
+          
+          // التحقق من حجم الملف (500 MB)
+          if (!validateFileSize(fileBuffer.length, 500)) {
+            throw new Error("حجم الملف كبير جداً (الحد الأقصى 500 MB)");
+          }
+
+          // التحقق من نوع الملف
+          const allowedTypes = [
+            "application/pdf",
+            "application/msword",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "text/plain",
+            "application/vnd.ms-excel",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          ];
+          
+          if (!validateFileType(input.mimeType, allowedTypes)) {
+            throw new Error("نوع الملف غير مدعوم");
+          }
+
+          const fileUrl = await uploadLessonFile(
+            input.lessonId,
+            fileBuffer,
+            input.fileName,
+            input.mimeType
+          );
+
+          // تحديث الدرس برابط الملف
+          await updateLesson(input.lessonId, { fileUrl });
+
+          return { success: true, fileUrl };
+        } catch (error: any) {
+          throw new Error(error.message || "فشل رفع الملف");
+        }
       }),
   }),
 });
